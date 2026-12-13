@@ -1,0 +1,43 @@
+name: Publish training game
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: vydoh-pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify static game
+        run: |
+          set -eu
+          cmp game/index.html game/play.html
+          grep -q 'data-vydoh-practice' game/index.html
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re
+          root = pathlib.Path("game")
+          html = (root / "index.html").read_text()
+          info = json.loads(re.search('id="vydoh-offline">([^<]+)', html).group(1))
+          for path in info["assets"]:
+              assert re.fullmatch(r"/vydoh/[A-Za-z0-9._-]+", path)
+              f = root / path.split("/")[-1]
+              assert f.is_file() and not f.is_symlink()
+              assert hashlib.sha256(f.read_bytes()).hexdigest() == info["hashes"][path]
+          print(len(info["assets"]), "assets", info["version"])
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: game
+      - id: deployment
+        uses: actions/deploy-pages@v4

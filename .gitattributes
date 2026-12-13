@@ -1,0 +1,2 @@
+game/** -text
+.github/workflows/*.yml text eol=lf
