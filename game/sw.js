@@ -1,4 +1,4 @@
-// bb45788b4c4cf960d6
+// d31f7d95546a00af22
 self.addEventListener("install", e => e.waitUntil(self.skipWaiting()));
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 // Автономный пакет игры. Навигация сохраняет исходный URL со своим mode,
@@ -11,6 +11,8 @@ self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
   const LIMIT = 12 * 1024 * 1024;
   const HTML_LIMIT = 128 * 1024;
   const ORIGIN = self.location.origin;
+  const PRACTICE_URL = "https://soloveyska1.github.io/vydoh/";
+  const PRACTICE = new URL(PRACTICE_URL).origin === ORIGIN || self.registration?.scope === ORIGIN + "/vydoh/";
   let pending;
 
   function parse(html) {
@@ -163,23 +165,67 @@ self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
     return fetch(request);
   }
 
+  function localPage(body, status = 200) {
+    return new Response(`<!doctype html><html lang="ru"><meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+      <meta name="robots" content="noindex"><title>Выдох с Листиком</title>${body}</html>`, {
+      status,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" },
+    });
+  }
+
+  function mobileGame(url) {
+    // В запросе SW нет фрагмента URL. Подменяем только явный игровой
+    // запуск. Обычный вход и команды из одного хеша разбирает mobile-entry.
+    const start = url.searchParams.get("tgWebAppStartParam") || url.searchParams.get("startapp");
+    if (!start || !/^(?:vydoh|igra|game)(?:_c\d+(?:-l\d+)?)?$/i.test(start)) return null;
+    const target = new URL("/vydoh", ORIGIN);
+    for (const key of ["mode", "sprint"]) {
+      const value = url.searchParams.get(key);
+      if (value) target.searchParams.set(key, value);
+    }
+    if (/_c/i.test(start)) target.searchParams.set("tgWebAppStartParam", start);
+    for (const [key, value] of url.searchParams) {
+      if (/^utm_/.test(key) && value) target.searchParams.set(key, value);
+    }
+    // Адрес собирается только из локального пути и закодированных параметров.
+    // Telegram-фрагмент переносит сам браузер, не отдавая его сети.
+    const path = JSON.stringify(target.pathname + target.search);
+    return localPage(`<script>location.replace(${path}+location.hash)</script>`);
+  }
+
+  function retryPage() {
+    const alternate = PRACTICE ? "" : `
+      <a href="${PRACTICE_URL}" rel="noreferrer noopener">Открыть тренировку</a>
+      <small>У тренировки свой прогресс на этом устройстве. Кубок доступен в основной игре.</small>`;
+    return localPage(`<style>
+      body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100dvh;
+        background:radial-gradient(ellipse at top,#234782,#0c1038 80%);color:white;font:16px/1.45 system-ui,sans-serif}
+      main{max-width:22rem;text-align:center;padding:24px}h1{font-size:26px;line-height:1.15}
+      p,small{color:#d5e7ff}small{display:block;font-size:14px}
+      button,a{display:block;box-sizing:border-box;width:100%;margin:12px auto;padding:14px;
+        font:inherit;font-weight:700;border-radius:16px;border:0;text-decoration:none}
+      button{color:#371c00;background:#ffda58;cursor:pointer}a{color:white;background:#34579b}
+      </style><main><b>Выдох с Листиком</b><h1>Не удалось загрузить игру</h1>
+      <p>Проверь подключение. Для первого запуска нужен интернет.</p>
+      <button onclick="location.reload()">Повторить</button>${alternate}</main>`, 503);
+  }
+
   async function navigate(request) {
-    const network = fetch(request)
-      .then(reply => reply.status >= 500 ? null : reply)
-      .catch(() => null);
-    const fallback = caches.open(NAME).then(ready).catch(() => null);
+    // Запускаем проверенный комплект сразу. Проверку обновления держит
+    // event.waitUntil, открытая игра его не ждёт.
+    const saved = await caches.open(NAME).then(ready).catch(() => null);
+    if (saved) return { response: pageResponse(saved), refresh: true };
+    const controller = new AbortController();
     let timer;
     try {
-      // При первом открытии без копии ограничивать длительность запроса нельзя.
-      const deadline = new Promise(resolve => { timer = setTimeout(resolve, 2400); });
-      const res = await Promise.race([network, deadline]);
-      if (res) return { response: res, online: res.ok };
-      const saved = await fallback;
-      if (saved) return { response: pageResponse(saved) };
-      return {
-        response: await network ?? await caches.match("/offline").catch(() => null) ??
-          new Response("Подключись к сети, чтобы впервые открыть игру.", { status: 503 }),
-      };
+      const deadline = new Promise(resolve => {
+        timer = setTimeout(() => { controller.abort(); resolve(null); }, 5000);
+      });
+      const network = fetch(request, { signal: controller.signal }).catch(() => null);
+      const response = await Promise.race([network, deadline]);
+      if (!response || response.status >= 500) return { response: retryPage() };
+      return { response, refresh: response.ok };
     } finally {
       clearTimeout(timer);
     }
@@ -197,11 +243,17 @@ self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
     const req = event.request;
     if (req.method !== "GET") return;
     const url = new URL(req.url);
-    if (url.origin !== ORIGIN || !url.pathname.startsWith("/vydoh")) return;
+    if (url.origin !== ORIGIN) return;
+    if (!PRACTICE && req.mode === "navigate" && (url.pathname === "/mobile" || url.pathname === "/mobile/")) {
+      const launch = mobileGame(url);
+      if (launch) event.respondWith(launch);
+      return;
+    }
+    if (!url.pathname.startsWith("/vydoh")) return;
     if (req.mode === "navigate" && ["/vydoh", "/vydoh/", SHELL].includes(url.pathname)) {
       const result = navigate(req);
       event.respondWith(result.then(data => data.response));
-      event.waitUntil(result.then(data => data.online ? prepare() : undefined));
+      event.waitUntil(result.then(data => data.refresh ? prepare() : undefined));
     } else if (ASSET.test(url.pathname) && !url.search && !req.headers.has("range")) {
       event.respondWith(resource(req, url.pathname));
     }
