@@ -1,4 +1,4 @@
-// 9b161a65af58700bce
+// ac0caa3eeddcc6a5c9
 self.addEventListener("install", e => e.waitUntil(self.skipWaiting()));
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 // Автономный пакет игры. Навигация сохраняет исходный URL со своим mode,
